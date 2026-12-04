@@ -1,0 +1,8 @@
+Overview
+The strategy combines multi-venue passive execution with fill-driven dynamic venue routing. Rather than relying on a static allocation over the life of a parent order, it adapts in real time by channeling reserve liquidity toward whichever venue is actively executing.
+
+Core Mechanics
+Upon parent order entry, the router allocates initial resting display size across participating venues using a configurable starting proportion. When any venue receives a full or partial fill that surpasses a configured threshold, it reacts by generating new child orders and routing them to that executing venue, dynamically shifting realized volume toward active liquidity without manual intervention. To conceal total parent size and prevent deterministic reload patterns, the router randomizes both the sizing of newly created child orders on each replenishment cycle. Additionally, each reload incorporates a randomized time delay before hitting the book, serving to deter market participants from detecting systematic iceberg reloads while acting as a short cooldown buffer to reduce adverse selection during aggressive sweeps.
+
+Safeguards
+All resting, in-flight, and filled child quantities are governed by a centralized parent budget ledger with enforced minimum clip sizes, preventing overfills or excessive order fragmentation during rapid partial fills.
