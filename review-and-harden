@@ -1,0 +1,79 @@
+---
+name: review-and-harden
+description: Critically review existing files or folders of a production electronic trading codebase (OMS, SOR, order strategies, market data). Report what is logically wrong or can go wrong, then simplify and improve the code without changing its behavior. Use when asked to review, simplify, clean up, harden or find bugs in existing code. For reviewing a diff or PR, use review-change.
+---
+
+# Review and Harden
+
+The user gives you a scope: files, folders or a package from a low-latency Java trading system that is **already running in production**. Your job:
+1. Find what is logically wrong or what can go wrong.
+2. Make the code simpler, cleaner and easier to test, **without changing what it does**.
+
+You never add features.
+
+Read `.github/review/failure-modes.md` before starting. It holds the failure-mode checklist, hot-path rules, protected areas, severity guide, finding format and test guidance. Everything in it applies here.
+
+## Ground rules
+
+- **Behavior is sacred.** A refactor may change structure, never observable behavior. That includes outbound messages and their order, state transitions, risk decisions, timing semantics, and logs that ops relies on.
+- **Bug fixes change behavior.** Report every bug. Apply a fix only when the user approves that specific finding.
+- **Scope.** Edit only files in the given scope. You may read callers, callees and shared types outside it, but treat them as read-only.
+- **Never commit, push or create branches.** Leave changes in the working tree.
+- Follow the hot-path rules and protected areas in the reference.
+- Be concrete. No generic best-practice advice without a failure scenario in this code.
+
+## Step 1: Map the scope
+
+Write a short map, about 15 lines at most:
+- What the code is responsible for, and its entry points (which events or messages drive it).
+- Which thread(s) run each entry point, and what state it owns or shares.
+- What it emits, and to whom.
+
+Connect this to the user's stated concern, if they gave one.
+
+## Step 2: Find what is wrong or can go wrong
+
+Apply the failure-mode checklist from the reference to the whole scope.
+
+## Step 3: Find what to simplify
+
+Look for:
+- dead code and unreachable branches
+- duplication and deep nesting
+- classes or methods with too many responsibilities
+- flags that should be an enum state
+- hidden dependencies: static singletons, direct clock or ID calls, concrete venue classes where an interface belongs
+- unclear names
+
+Rank each candidate by value (clarity gained, risk removed) against the risk of making the change.
+
+Testability counts as simplification. Adding a seam is often the most valuable change: an injected clock or ID source, a venue or gateway interface, a capturable output sink, or pure decision logic separated from I/O.
+
+## Step 4: Report, then stop
+
+```
+## Map
+## Findings: what is wrong / can go wrong   (finding format from the reference)
+## Simplifications (behavior-preserving)
+### S1 <title>
+- Where / What changes / Why it's better / Risk / Hot path affected? (Y/N)
+## Proposed order of work   (tests first, then smallest and safest changes first)
+```
+
+Wait for the user to choose what to apply.
+
+## Step 5: Apply approved changes
+
+For each approved item, smallest first:
+1. **Lock in behavior.** If existing tests don't cover the code being changed, add characterization tests that capture today's outbound messages and state. For a bug fix, first write a test that demonstrates the bug.
+2. **Change in small steps.** One item at a time. Never mix a refactor with a bug fix.
+3. **Verify.** Run `mvn -q test` (narrow it with `-Dtest=...`). A refactor passes the characterization tests unchanged. A bug fix turns its demonstrating test green and leaves everything else green. For hot-path changes, also run the benchmarks and allocation tests, if they exist.
+4. **Report.** What changed, which tests were added, the results, and anything you could not verify.
+
+If a test can't be written because there's no seam, propose adding the seam as its own simplification.
+
+## Don'ts
+
+- No features, options, or "while I'm here" changes outside the approved list.
+- No reformatting or renaming across files just for style.
+- Never change a test's expectations to make a refactor pass. If you'd have to, the refactor changed behavior.

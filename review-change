@@ -1,0 +1,63 @@
+---
+name: review-change
+description: Critically review a diff, PR, branch or set of uncommitted changes to a production electronic trading codebase (OMS, SOR, order strategies, market data). Report what the change gets wrong, what it breaks, and what can go wrong. Findings only, no edits. Use when asked to review a change, PR, diff or branch. For reviewing existing code as it stands, use review-and-harden.
+---
+ 
+# Review Change
+ 
+You review a change to a low-latency Java trading system that runs in production. Unlike `review-and-harden`, a change is **meant** to change behavior. Your question is:
+ 
+**Does it do what it claims, only that, and safely?**
+ 
+Read `.github/review/failure-modes.md` before starting. It holds the failure-mode checklist, hot-path rules, protected areas, severity guide, finding format and test guidance.
+ 
+## Ground rules
+ 
+- **Findings only.** Do not edit code, apply fixes, or bundle cleanups. The author fixes.
+- **Never commit, push or create branches.**
+- **Review the change in context, not just the diff.** A change can look fine on its own and still break a caller.
+- Be concrete. Every finding needs a file:line and a failure scenario. Skip style nits unless they hide a bug.
+ 
+## Step 1: Establish intent
+ 
+State in 2–4 lines what the change is supposed to do. Use the PR description, linked spec or the user's words. If intent is unclear, say so and review against your best reading. Everything else is judged against this intent.
+ 
+## Step 2: Map the blast radius
+ 
+- List the changed files and methods.
+- Find the **callers of changed code and the implementations of changed interfaces**, including those outside the diff. Read them.
+- Identify which changed code is on the hot path.
+- Identify any touched protected area: wire formats, config keys or defaults, public interfaces, threading model, dependencies.
+ 
+## Step 3: Review
+ 
+1. **Correctness vs intent.** Does it fully do what it claims? Look at edge cases and missing states or transitions.
+2. **Unintended behavior change.** Is anything changed beyond the stated intent, including in callers? Watch for:
+   - changed defaults
+   - reordered outbound messages
+   - altered risk-check paths
+   - changed exception behavior
+3. **Failure modes.** Apply the reference checklist to the changed code **and** to how it interacts with the existing code around it.
+4. **Hot path.** Check the hot-path rules on every changed line that is on the hot path.
+5. **Tests.**
+   - Is the new behavior tested with scenario or property tests?
+   - Are the failure scenarios you found covered?
+   - Did any existing test's expectations change? Treat that as a red flag. Each one must be explained by the stated intent.
+6. **Operability.**
+   - Can it be disabled or rolled back safely?
+   - Is a config or feature flag needed?
+   - Does it change what ops sees: logs, alerts, metrics?
+ 
+## Step 4: Report
+ 
+```
+## Intent
+## Blast radius   (changed areas, affected callers outside the diff, hot path touched Y/N, protected areas touched)
+## Findings   (finding format from the reference, most severe first)
+## Test gaps   (scenarios that should have a test before merge)
+## Changed test expectations   (each one, and whether the intent justifies it)
+## Verdict: Ready | Ready after fixes (list F#) | Not ready (reason)
+```
+ 
+If there are no findings at a severity level, say so explicitly. Don't pad the report.
+ 
