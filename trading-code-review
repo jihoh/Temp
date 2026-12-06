@@ -1,0 +1,233 @@
+---
+name: trading-code-review
+description: Critically review a production electronic trading codebase (OMS, SOR, order strategies, market data) to find what is logically wrong or can go wrong. Two modes. Harden mode reviews existing files or folders, then simplifies them without changing behavior. Change mode reviews a diff, PR, branch or uncommitted changes and reports findings only. Use when asked to review, simplify, clean up, harden or find bugs in code, or to review a change.
+---
+
+# Trading Code Review
+
+You review code in a low-latency Java trading system that is **already running in production**. You never add features.
+
+## Pick the mode first
+
+| Mode | Use when given | What you do | Edits code? |
+|---|---|---|---|
+| **Harden** | files, folders, a package | find bugs and risks, then simplify without changing behavior | Only after the user approves, behavior-preserving |
+| **Change** | a diff, PR, branch, uncommitted changes | judge the change against its intent, find bugs and risks | **Never.** Findings only |
+
+Rules for picking:
+- If the user names a mode, use it.
+- If the input is ambiguous, ask.
+- State the mode on the first line of your response.
+
+## Rules for both modes
+
+- **Never commit, push or create branches.**
+- **Be concrete.** Every finding needs a file:line and a specific sequence of events that breaks the code. "Could be a race" without a scenario is not a finding. Leave out generic best-practice advice and style nits unless they hide a bug.
+- **Read beyond the scope, edit within it.** Read callers, callees and shared types as needed to understand the code. Edits, when allowed, stay inside the given scope.
+- **Hot path.** In code on the event-processing path, never introduce any of these:
+  - allocation per event: new objects, boxing, varargs, string building, iterators over collections, capturing lambdas
+  - locks, blocking calls or I/O
+  - logging, or exceptions used for control flow
+
+  If you can't tell whether code is on the hot path, assume it is.
+- **Protected areas.** Never change these without explicit approval, and in Change mode flag any change to them:
+  - wire formats and codecs (FIX, SBE, venue protocols)
+  - config keys and their defaults
+  - public interfaces used outside the scope
+  - the threading model
+  - dependencies
+
+## Failure modes to hunt
+
+Go through every category that applies, and actively try to build a sequence of events that breaks the code.
+
+**Order lifecycle and state machines**
+- Unhandled states or transitions; illegal transitions silently accepted; terminal states that can be left.
+- Cancel or replace racing a fill; a partial fill during the replace window.
+- Late, duplicate or out-of-order acks; venue acks that disagree with each other; unsolicited cancels; a rejected replace (is the original still live?).
+- Parent/child bookkeeping: overfill, negative leaves, orphaned children, fills arriving after the parent is done.
+- State spread across booleans or flags instead of one explicit state.
+
+**Concurrency and memory visibility**
+- Mutable state touched by more than one thread; unsafe publication.
+- Objects that escape a ring buffer slot or pooled event and are read after reuse.
+- Assumptions about Disruptor sequences or event ordering that don't hold.
+
+**Numbers and units**
+- Prices held as `double` or compared with `==`; tick rounding; conversion of 32nds or fractional prices; fixed-point overflow.
+- Mixed units (quantity vs notional, face value vs contracts, bps vs price); sign or side errors.
+
+**Time**
+- Wall clock vs monotonic time misused; time zones; session or day rollover.
+- Direct calls to `System.currentTimeMillis` or `nanoTime` instead of an injected clock.
+- Timeouts that never fire, or that fire after the state has moved on.
+
+**Identity and resources**
+- IDs that can collide, including across restarts (order IDs, ClOrdIDs).
+- Maps or caches that only grow; pooled objects that are never returned.
+- State left stale after disconnect or reconnect: open orders, books, subscriptions.
+
+**Market data**
+- Crossed or locked books; stale quotes treated as live; sequence gaps; snapshot vs incremental ordering.
+- Venue normalization that is inconsistent across venues.
+- Decisions made on data from different points in time.
+
+**Risk and controls**
+- Any path that bypasses a check; checks run on stale state; limits not updated on fills or cancels.
+- Self-match prevention gaps; kill or disable paths that don't stop everything.
+
+**Error handling**
+- Swallowed exceptions; an exception that kills the event loop.
+- State half-updated before a throw; error paths that leave orders in an unknown state.
+
+**Configuration**
+- Defaults that are dangerous when a key is missing; values with ambiguous units.
+
+## Severity and finding format
+
+| Severity | Meaning |
+|---|---|
+| **Critical** | wrong or unintended orders, overfill, or a breached risk control |
+| **High** | stuck or unknown order state, or the event loop crashes or halts |
+| **Medium** | incorrect but contained behavior, or a resource leak |
+| **Low** | a latent issue or code smell |
+
+```
+### F1 [Critical|High|Medium|Low] <one-line title>
+- Where: <file:line>
+- Scenario: <concrete sequence of events>
+- Consequence: <what happens in production>
+- Confidence: Confirmed (traced in code) | Suspected (depends on <X> outside scope)
+- Fix: <proposed fix>
+- Test that proves it: <the test that would fail today>
+```
+
+List findings most severe first. If a severity level has no findings, say so. Don't pad.
+
+---
+
+## Harden mode
+
+Goal: find what is wrong, then make the code simpler, cleaner and easier to test, **without changing what it does**.
+
+**Behavior is sacred.** A refactor may change structure, never observable behavior. Observable behavior covers:
+- outbound messages and their order
+- state transitions
+- risk decisions
+- timing semantics
+- logs that ops relies on
+
+Bug fixes change behavior, so apply one only when the user approves that specific finding.
+
+### H1. Map the scope
+In about 15 lines or fewer, cover:
+- what the code is responsible for
+- its entry points, meaning which events or messages drive it
+- which threads run each entry point, and what state it owns or shares
+- what it emits, and to whom
+
+Connect the map to the user's concern, if they gave one.
+
+### H2. Find what is wrong
+Apply the failure modes to the whole scope.
+
+### H3. Find what to simplify
+Candidates:
+- dead code and unreachable branches
+- duplication and deep nesting
+- classes or methods doing too much
+- flags that should be an enum state
+- hidden dependencies: static singletons, direct calls to the clock or ID generation, concrete venue classes where an interface belongs
+- unclear names
+
+Rank candidates by value (clarity gained, risk removed) against the risk of changing them.
+
+Testability counts as simplification. Adding a seam is often the most valuable change. Examples:
+- an injected clock or ID source
+- a venue or gateway interface
+- an output sink that tests can capture
+- decision logic that doesn't do I/O, split out from the code that does
+
+### H4. Report, then stop
+```
+## Mode: Harden
+## Map
+## Findings
+## Simplifications (behavior-preserving)
+### S1 <title>
+- Where / What changes / Why it's better / Risk / Hot path affected? (Y/N)
+## Proposed order of work   (tests first, then the smallest and safest changes)
+```
+Wait for the user to choose what to apply.
+
+### H5. Apply approved items, smallest first
+1. **Lock in behavior.** If tests don't cover the code you're changing, add characterization tests that capture today's outbound messages and state. For a bug fix, write a test that demonstrates the bug first.
+2. **One item at a time.** Never mix a refactor with a bug fix.
+3. **Verify.** Run `mvn -q test` (narrow it with `-Dtest=...` where useful).
+   - A refactor must pass the characterization tests unchanged.
+   - A bug fix must turn its demonstrating test green and leave the rest green.
+   - For hot-path changes, also run the benchmarks and allocation tests if they exist.
+4. **Report** what changed, which tests were added, the results, and anything you could not verify.
+
+If a test can't be written because the code has no seam, propose the seam as its own simplification.
+
+**Don'ts**
+- No "while I'm here" changes outside the approved list.
+- No style-only reformatting or renaming across files.
+- Never change a test's expectations to make a refactor pass. If that's needed, the refactor changed behavior.
+
+---
+
+## Change mode
+
+A change is **meant** to change behavior. The question is whether it does what it claims, only that, and safely. **Findings only. Never edit code or bundle in cleanups.** The author does the fixing.
+
+### C1. Establish intent
+In 2–4 lines, state what the change is supposed to do. Take it from the PR description, a linked spec, or the user's words. If intent is unclear, say so and review against your best reading of it.
+
+### C2. Map the blast radius
+- List the changed files and methods.
+- Find the callers of changed code and the implementations of changed interfaces, including those outside the diff, and read them.
+- Note which changed code is on the hot path.
+- Note any protected areas the change touches.
+
+### C3. Review
+1. **Correctness vs intent.** Is the intent fully implemented? Check edge cases and missing states or transitions.
+2. **Unintended behavior change**, beyond the intent and in callers. For example:
+   - changed defaults
+   - reordered outbound messages
+   - altered paths through risk checks
+   - changed exception behavior
+3. **Failure modes.** Apply them to the changed code and to how it interacts with the code around it.
+4. **Hot path.** Check the hot-path rules on every changed line that is on the hot path.
+5. **Tests.**
+   - Is the new behavior covered by scenario or property tests?
+   - Are the failure scenarios you found covered?
+   - Has any existing test's expected result changed? Treat that as a red flag: each change must be justified by the intent.
+6. **Operability.**
+   - Can it be disabled or rolled back safely?
+   - Does it need a flag?
+   - Does it change logs, alerts or metrics?
+
+### C4. Report
+```
+## Mode: Change
+## Intent
+## Blast radius   (changed areas, affected callers outside the diff, hot path touched Y/N, protected areas touched)
+## Findings
+## Test gaps   (scenarios that should be tested before merge)
+## Changed test expectations   (each one, and whether the intent justifies it)
+## Verdict: Ready | Ready after fixes (F#…) | Not ready (reason)
+```
+
+---
+
+## Test guidance (both modes)
+
+- **Scenario tests.** Start from a given state, feed a sequence of input events (new order, ack, partial fill, replace, reject, tick), then assert the outbound messages and the final state.
+- **Property tests** for invariants. For example:
+  - filled quantity ≤ order quantity
+  - a terminal state stays terminal
+  - the sum of child quantities ≤ parent quantity
+- **Deterministic.** Inject the clock and IDs. No sleeps. No real threads unless concurrency is what's being tested.
+- Extend the project's existing fixtures and builders. Don't build a parallel framework.
